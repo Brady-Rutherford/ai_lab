@@ -31,9 +31,12 @@ class SamplingParams:
     """Only the fields vllm_sample.py uses, each checked in vLLM 0.32's sampling_params.py."""
 
     def __init__(self, n=1, temperature=1.0, top_p=1.0, max_tokens=16, stop_token_ids=None, stop=None, seed=None,
-                 prompt_logprobs=None):
+                 prompt_logprobs=None, logit_bias=None):
         self.n, self.temperature, self.top_p, self.max_tokens = n, temperature, top_p, max_tokens
         self.stop_token_ids, self.stop, self.seed, self.prompt_logprobs = stop_token_ids, stop, seed, prompt_logprobs
+        # vLLM 0.32: dict[int, float] | None, each value clamped to [-100, 100]
+        assert logit_bias is None or all(isinstance(k, int) and isinstance(v, float) for k, v in logit_bias.items())
+        self.logit_bias = logit_bias
 
 
 class LLM:
@@ -120,6 +123,10 @@ class LLM:
             outputs = []
             for k in range(params.n):
                 text = ANSWERS[(seed + k) % len(ANSWERS)]
+                if params.logit_bias and min(params.logit_bias.values()) <= -50:
+                    # a strong penalty: the stand-in for "the banned tokens never appear" (pipeline2's
+                    # "like" penalty). Milder biases leave the canned answer as it is.
+                    text = " ".join(w for w in text.replace("\n", " \n ").split(" ") if w.strip(",.").lower() != "like").replace(" \n ", "\n")
                 stop = next((s for s in (params.stop or []) if s in text), None)
                 outputs.append(SimpleNamespace(text=text.split(stop)[0] if stop else text, stop_reason=stop,
                                                finish_reason="length" if (seed + k) % 17 == 0 else "stop"))

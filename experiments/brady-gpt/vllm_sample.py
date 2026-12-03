@@ -19,6 +19,10 @@ Optional "seeds": one per prompt. The default gives every prompt its own. One se
 would give every answer the same noise at each word position (vLLM seeds a generator per request),
 so a word favoured by chance would be favoured in all answers at once. Runs before 3 Nov 2026 did that.
 
+Optional "temperatures" and "logit_biases": one per prompt, for a grid of sampling settings in one
+model load (cs156-ml pipeline2: the "like" penalty). A bias is {token id: number added to that token's
+logit} or null. Without these keys every prompt gets "temperature" and no bias, as before.
+
 Optional "greedy_passes" (eval_context.py --crosscheck): runs the prompts that many times, the later
 passes served from the prefix cache, and returns the tokens of each answer, per pass.
 
@@ -92,9 +96,16 @@ def main(job_path, out_path):
         save_json(out_path, means)
         return
     seeds = job.get("seeds") or [i * job["n"] for i in range(len(job["prompts"]))]  # n > 1 uses seed + k
-    params = [SamplingParams(n=job["n"], temperature=job["temperature"], top_p=job["top_p"],
+    temps = job.get("temperatures") or [job["temperature"]] * len(seeds)
+    biases = job.get("logit_biases") or [None] * len(seeds)
+    if not len(temps) == len(biases) == len(seeds) == len(job["prompts"]):
+        sys.exit("temperatures, logit_biases and seeds need one entry per prompt")
+    params = [SamplingParams(n=job["n"], temperature=t, top_p=job["top_p"],
                              max_tokens=job["max_new_tokens"], stop_token_ids=[job["eos_token_id"]],
-                             stop=job.get("stop") or None, seed=s) for s in seeds]
+                             stop=job.get("stop") or None, seed=s,
+                             # JSON keys are strings; vLLM wants token ids. Passed only when asked for.
+                             **({"logit_bias": {int(k): float(v) for k, v in b.items()}} if b else {}))
+              for s, t, b in zip(seeds, temps, biases)]
     prompts = [TokensPrompt(prompt_token_ids=ids) for ids in job["prompts"]]
     if job.get("greedy_passes"):
         save_json(out_path, [[list(o.outputs[0].token_ids) for o in llm.generate(prompts, params, lora_request=lora)]
